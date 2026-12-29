@@ -2,8 +2,8 @@ schema_version = "1.4"
 artifacts = []
 
 [task]
-name = "deathlabs/clean-nonroot"
-version = "0.1.2"
+name = "deathlabs/runs-as-nonroot"
+version = "1.0.0"
 description = ""
 authors = []
 keywords = []
@@ -25,7 +25,7 @@ network_mode = "public"
 build_timeout_sec = 600.0
 os = "linux"
 mcp_servers = []
-docker_image = "harbor-env-clean-nonroot:0.1.0"
+docker_image = "harbor-env-runs-as-nonroot"
 
 [environment.env]
 

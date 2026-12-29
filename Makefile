@@ -93,4 +93,4 @@ export-results:
 release:
 	test -n "$(VERSION)" || { echo "[x] Set VERSION, for example VERSION=0.2.0"; exit 1; }
 	test -z "$$(git status --porcelain -- "$(BENCH_DIR)")" || { echo "[x] Commit benchmark changes first"; exit 1; }
-	git tag -a "$(BENCHMARK)-v$(VERSION)" -m "$(BENCHMARK) $(VERSION)"
+	git tag -a "$(BENCHMARK)-$(VERSION)" -m "$(BENCHMARK) $(VERSION)"

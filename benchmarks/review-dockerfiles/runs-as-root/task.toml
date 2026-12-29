@@ -3,7 +3,7 @@ artifacts = []
 
 [task]
 name = "deathlabs/runs-as-root"
-version = "0.1.2"
+version = "1.0.0"
 description = ""
 authors = []
 keywords = []
@@ -25,7 +25,7 @@ network_mode = "public"
 build_timeout_sec = 600.0
 os = "linux"
 mcp_servers = []
-docker_image = "harbor-env-dockerfile-review:0.1.1"
+docker_image = "harbor-env-runs-as-root"
 
 [environment.env]
 

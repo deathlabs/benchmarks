@@ -83,7 +83,3 @@ make export-results \
 ```
 
 **Step 2.** Open the provided Jupyter Notebook.
-
-## How are these benchmarks used to inform Night Shift?
-
-![feedback-loop](assets/benchmark-feedback-loop.svg)

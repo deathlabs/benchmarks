@@ -8,6 +8,7 @@ HARNESS    ?= codex
 HARNESS_VERSION ?= 0.180.0
 MODEL      ?= openai/gpt-6-luna
 K          ?= 3
+MIN_K      ?= 10
 N          ?= 4
 
 # SKILL_REF = released tag to fetch. SKILL = local folder you are editing.
@@ -81,14 +82,7 @@ view:
 	harbor view ./jobs
 
 export-results:
-	test -n "$(TASK)" -a -n "$(BASE)" -a -n "$(CAND)" || { echo "[x] Set TASK, BASE and CAND"; exit 1; }
-	set -e; \
-	. "./$(BASE)/make.env"; base="$$BENCH_REV $$HARNESS $$HARNESS_VERSION $$MODEL"; \
-	. "./$(CAND)/make.env"; \
-	test "$$base" = "$$BENCH_REV $$HARNESS $$HARNESS_VERSION $$MODEL" \
-		|| { echo "[x] Runs differ in benchmark, harness or model"; exit 1; }; \
-	export BENCH_REV SKILL_ID HARNESS HARNESS_VERSION MODEL; \
-	PYTHONPATH=results uv run --project results python -c 'import os; from etl import export; e = os.environ; provider, model = e["MODEL"].split("/", 1); export(baseline_job_dir="$(BASE)", skills_job_dir="$(CAND)", output_dir="results/$(BENCHMARK)/$(notdir $(CAND))/$(TASK)", benchmark="$(BENCHMARK)", benchmark_version=e["BENCH_REV"], task="$(TASK)", harness=e["HARNESS"], harness_version=e["HARNESS_VERSION"], model_provider=provider, model=model, skills_version=e["SKILL_ID"])'
+	PYTHONPATH=results uv run --project results python -c 'from etl import export_all; export_all(min_trials=$(MIN_K))'
 
 release:
 	test -n "$(VERSION)" || { echo "[x] Set VERSION, for example VERSION=0.2.0"; exit 1; }

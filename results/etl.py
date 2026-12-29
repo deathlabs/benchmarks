@@ -1,7 +1,7 @@
 """Reusable benchmark results export and visualization functions.
 
 Public entry points:
-    export()  Read two Harbor job directories and write CSV/JSON results.
+    export_all()  Read the Harbor job directories and write CSV/JSON results.
     view()    Chart every exported benchmark, version, and task.
 """
 
@@ -328,7 +328,7 @@ class RunInfo:
 
     @property
     def task_path(self):
-        return f"benchmarks/{self.benchmark}/{self.benchmark_version}/{self.task}"
+        return f"benchmarks/{self.benchmark}/{self.task}"
 
 
 def summarized_trial_names(job_result):
@@ -390,7 +390,8 @@ def check_trial_task_path(run, result, result_path):
     task_path = (result.get("task_id") or {}).get("path")
     if task_path is None:
         task_path = ((result.get("config") or {}).get("task") or {}).get("path")
-    if task_path != run.task_path:
+    expected = Path(run.task_path).parts
+    if task_path is None or Path(task_path).parts[-len(expected):] != expected:
         raise ValueError(
             f"Unexpected task path in {result_path}: {task_path!r}; expected {run.task_path!r}"
         )
@@ -478,14 +479,13 @@ def collect_trials(run, job_dir, job_result, job_name, configuration, skills_ver
     return trials
 
 
-def build_summary(run, job_result, job_name, configuration, skills_version):
-    """Return the one-row job summary."""
-    stats = job_result.get("stats") or {}
-    evals = stats.get("evals") or {}
-    first_evaluation = next(iter(evals.values()), {})
-    metrics = first_evaluation.get("metrics") or []
-    mean_reward = metrics[0].get("mean") if metrics else None
+def total(trials, field):
+    values = [trial[field] for trial in trials if trial[field] is not None]
+    return sum(values) if values else None
 
+
+def build_summary(run, job_result, trials, job_name, configuration, skills_version):
+    """Return the one-row summary of this task's trials in a job."""
     return {
         "benchmark": run.benchmark,
         "benchmark_version": run.benchmark_version,
@@ -499,14 +499,15 @@ def build_summary(run, job_result, job_name, configuration, skills_version):
         "job_name": job_name,
         "started_at": job_result.get("started_at"),
         "finished_at": job_result.get("finished_at"),
-        "n_total_trials": job_result.get("n_total_trials"),
-        "n_completed_trials": stats.get("n_completed_trials"),
-        "n_errored_trials": stats.get("n_errored_trials"),
-        "mean_reward": mean_reward,
-        "n_input_tokens": stats.get("n_input_tokens"),
-        "n_cache_tokens": stats.get("n_cache_tokens"),
-        "n_output_tokens": stats.get("n_output_tokens"),
-        "cost_usd": stats.get("cost_usd"),
+        "n_total_trials": len(trials),
+        "n_completed_trials": sum(1 for trial in trials if trial["finished_at"]),
+        "n_errored_trials": sum(1 for trial in trials if trial["exception_type"]),
+        # A trial with no reward counts as a failure.
+        "mean_reward": sum(trial["reward"] or 0 for trial in trials) / len(trials),
+        "n_input_tokens": total(trials, "input_tokens"),
+        "n_cache_tokens": total(trials, "cache_tokens"),
+        "n_output_tokens": total(trials, "output_tokens"),
+        "cost_usd": total(trials, "cost_usd"),
     }
 
 
@@ -524,7 +525,7 @@ def export_job(run, job_dir, configuration, skills_version):
     job_name = job_config.get("job_name", job_dir.name)
 
     trials = collect_trials(run, job_dir, job_result, job_name, configuration, skills_version)
-    summary = build_summary(run, job_result, job_name, configuration, skills_version)
+    summary = build_summary(run, job_result, trials, job_name, configuration, skills_version)
     metadata = {
         "job_name": job_name,
         "job_id": job_result.get("id"),
@@ -544,46 +545,93 @@ def write_job_export(destination, trials, summary, metadata):
     print(f"[+] Exported {len(trials)} {summary['configuration']} trials to {destination}")
 
 
-def export(*, baseline_job_dir, skills_job_dir, output_dir, benchmark, benchmark_version, task,
-           harness, harness_version, model_provider, model, skills_version):
-    """Export one baseline job and one skills job to task-scoped CSV files."""
-    run = RunInfo(
-        benchmark=benchmark,
-        benchmark_version=benchmark_version,
-        task=task,
-        harness=harness,
-        harness_version=harness_version,
-        model_provider=model_provider,
-        model=model,
-    )
-    output_dir = Path(output_dir)
-    baseline_destination = output_dir / "baseline"
-    skills_destination = output_dir / f"skills-{skills_version}"
+def read_make_env(path):
+    """Read the KEY=value file that `make eval` leaves in each job directory."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line)
 
-    # Read both jobs before writing, so a bad job leaves no partial export.
-    baseline = export_job(run, Path(baseline_job_dir), "baseline", "none")
-    skills = export_job(run, Path(skills_job_dir), "skills", skills_version)
 
-    write_job_export(baseline_destination, *baseline)
-    write_job_export(skills_destination, *skills)
-    return [baseline_destination, skills_destination]
+def job_tasks(job_dir):
+    """Return a Counter of (benchmark, task) over the trials in a job."""
+    tasks = Counter()
+    for result_path in job_dir.glob("*__*/result.json"):
+        result = read_json(result_path)
+        task_path = (result.get("task_id") or {}).get("path")
+        if task_path is None:
+            task_path = ((result.get("config") or {}).get("task") or {}).get("path")
+        if task_path is None:
+            raise ValueError(f"No task path in {result_path}")
+        tasks[Path(task_path).parts[-2:]] += 1
+    return tasks
+
+
+def reason_to_skip(env):
+    """Return why a run cannot be reproduced, or None if it can."""
+    if env["BENCH_REV"].endswith("-dirty"):
+        return "uncommitted benchmark changes"
+    if env["SKILL_COMMIT"].endswith("-dirty") or env["SKILL_COMMIT"] == "unknown":
+        return "uncommitted or untracked skill"
+    return None
+
+
+def export_run(job_dir, results_root, min_trials):
+    """Export every task of one job. Return the number of tasks exported."""
+    env = read_make_env(job_dir / "make.env")
+    reason = reason_to_skip(env)
+    if reason:
+        print(f"[-] Skipped {job_dir.name}: {reason}")
+        return 0
+
+    _, job_config = load_job(job_dir)
+    agents = job_config.get("agents") or [{}]
+    configuration = "skills" if agents[0].get("skills") else "baseline"
+    skills_version = env["SKILL_ID"] if configuration == "skills" else "none"
+    provider, model = env["MODEL"].split("/", 1)
+    folder = f"skills-{skills_version}" if configuration == "skills" else "baseline"
+
+    exported = 0
+    for (benchmark, task), count in sorted(job_tasks(job_dir).items()):
+        if count < min_trials:
+            print(f"[-] Skipped {job_dir.name} / {task}: {count} trials, need {min_trials}")
+            continue
+        run = RunInfo(benchmark, env["BENCH_REV"], task, env["HARNESS"],
+                      env["HARNESS_VERSION"], provider, model)
+        destination = results_root / benchmark / job_dir.name / task / folder
+        write_job_export(destination, *export_job(run, job_dir, configuration, skills_version))
+        exported += 1
+    return exported
+
+
+def export_all(jobs_dir="jobs", results_root="results", min_trials=10):
+    """Export every reproducible run that has enough trials.
+
+    Jobs without make.env (oracle and nop checks) are ignored.
+    """
+    env_files = sorted(Path(jobs_dir).glob("*/make.env"))
+    exported = 0
+    for env_file in env_files:
+        try:
+            exported += export_run(env_file.parent, Path(results_root), min_trials)
+        except (OSError, KeyError, ValueError) as error:
+            print(f"[x] Failed {env_file.parent.name}: {error}")
+    print(f"[+] {exported} task results exported from {len(env_files)} eval jobs")
 
 
 def load_trials(results_root):
-    """Load every trials.csv that sits beside (or is) a baseline export."""
-    baseline_files = sorted(Path(results_root).glob("**/baseline/trials.csv"))
-    if not baseline_files:
+    """Load every exported trials.csv."""
+    files = sorted(Path(results_root).glob("*/**/trials.csv"))
+    files = [path for path in files if ".venv" not in path.parts]
+    if not files:
         raise FileNotFoundError(
-            f"No baseline exports found under {results_root}. Run make export-results first."
+            f"No exports found under {results_root}. Run make export-results first."
         )
 
-    frames = []
-    for baseline_file in baseline_files:
-        task_dir = baseline_file.parent.parent
-        skills_files = sorted(task_dir.glob("skills-*/trials.csv"))
-        for path in [baseline_file, *skills_files]:
-            frames.append(pd.read_csv(path))
-    trials = pd.concat(frames, ignore_index=True)
+    versions_as_text = {"benchmark_version": str, "skills_version": str, "harness_version": str}
+    trials = pd.concat(
+        [pd.read_csv(path, dtype=versions_as_text) for path in files], ignore_index=True
+    )
+    # Guard against the same run having been exported to two places.
+    trials = trials.drop_duplicates(subset=["job_name", "trial_name"], ignore_index=True)
 
     metric_columns = [metric for metric, _ in METRIC_SPECS]
     required_columns = [
@@ -679,9 +727,9 @@ def plot_counts(counts, order, palette, *, figsize, title, xlabel, ylabel, rotat
 
 
 def plot_group(key, data, order, palette):
-    """Draw all charts for one (benchmark, version, task)."""
-    benchmark, version, task = key
-    title_prefix = f"{benchmark} {version} / {task}"
+    """Draw all charts for one benchmark task, harness and model."""
+    benchmark, version, task, harness, harness_version, model = key
+    title_prefix = f"{benchmark} {version} / {task} ({harness} {harness_version}, {model})"
     display(Markdown(f"## {title_prefix}"))
 
     plot_metrics(title_prefix, data, order, palette)
@@ -715,6 +763,8 @@ def view(results_root=None):
         results_root = Path(__file__).resolve().parent
     trials, order, palette = add_setup_labels(load_trials(Path(results_root)))
 
-    group_columns = ["benchmark", "benchmark_version", "task"]
+    group_columns = [
+        "benchmark", "benchmark_version", "task", "harness", "harness_version", "model",
+    ]
     for key, group in trials.groupby(group_columns, sort=True, dropna=False):
         plot_group(key, group, order, palette)

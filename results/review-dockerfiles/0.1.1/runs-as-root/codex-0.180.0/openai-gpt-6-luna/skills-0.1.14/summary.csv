@@ -1,2 +1,0 @@
-benchmark,benchmark_version,task,configuration,harness,harness_version,model_provider,model,skills_version,job_name,started_at,finished_at,n_total_trials,n_completed_trials,n_errored_trials,mean_reward,n_input_tokens,n_cache_tokens,n_output_tokens,cost_usd
-review-dockerfiles,0.1.1,runs-as-root,skills,codex,0.180.0,openai,gpt-6-luna,0.1.14,review-dockerfiles_0.1.1_codex-0.180.0_openai-gpt-6-luna_skills-0.1.14,2026-12-28T15:17:38.114722,2026-12-28T15:24:35.331104,10,10,0,0.2,796920,597930,17503,0.03960072499999999

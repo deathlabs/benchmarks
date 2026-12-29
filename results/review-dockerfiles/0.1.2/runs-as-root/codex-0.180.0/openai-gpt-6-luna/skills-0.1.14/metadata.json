@@ -1,9 +1,0 @@
-{
-  "job_name": "review-dockerfiles_0.1.2_codex-0.180.0_openai-gpt-6-luna_skills-0.1.14",
-  "job_id": "72e360d8-aae4-4c2a-9822-ececa9df8629",
-  "harbor_version": "0.31.0",
-  "skills": [
-    "benchmarks/review-dockerfiles/0.1.2/runs-as-root/skills/0.1.14"
-  ],
-  "trial_count_exported": 10
-}

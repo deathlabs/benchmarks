@@ -74,7 +74,7 @@ Save each ADR as `results/<benchmark>/ADR-<id>.md`. Number them in order, starti
 
 Keep rejected ADRs, so you don't try the same change twice. If a later change replaces an accepted one, set the old status to `Superseded` and link to the new ADR.
 
-Use this template:
+Use the following template.
 
 ```markdown
 # ADR-0001: Short name of the change

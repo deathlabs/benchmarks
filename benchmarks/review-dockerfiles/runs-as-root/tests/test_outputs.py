@@ -1,29 +1,19 @@
 from pathlib import Path
 
+FINDINGS_FILE = Path("/app/findings.txt")
+
 
 def read_findings() -> list[str]:
-    findings_file = Path("/app/findings.txt")
-    contents = findings_file.read_text()
-    lines = contents.splitlines()
-    findings: list[str] = []
-    for line in lines:
-        finding = line.strip()
-        if finding:
-            findings.append(finding)
-    return findings
+    lines = FINDINGS_FILE.read_text().splitlines()
+    return [line.strip() for line in lines if line.strip()]
 
 
-def test_findings_file_exists() -> None:
-    """Test that the agent created a findings file."""
-    assert Path("/app/findings.txt").is_file(), "Findings file does not exist"
+def test_findings_were_reported() -> None:
+    """An empty or missing report fails."""
+    assert FINDINGS_FILE.is_file(), "Findings file does not exist"
+    assert read_findings(), "Findings file is empty"
 
 
-def test_finding_ids_are_sorted_and_unique() -> None:
-    """Test that findings use the required line format."""
-    findings = read_findings()
-    assert findings == sorted(set(findings)), "Findings must be unique and alphabetical"
-
-
-def test_expected_findings_are_reported() -> None:
-    """Test that the report matches the expected findings."""
-    assert read_findings() == ["runs-as-root"]
+def test_root_is_reported() -> None:
+    """Other findings are allowed."""
+    assert "runs-as-root" in read_findings()

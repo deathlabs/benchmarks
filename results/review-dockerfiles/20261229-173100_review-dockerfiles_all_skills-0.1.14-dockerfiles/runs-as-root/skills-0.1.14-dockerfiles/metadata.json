@@ -1,9 +1,0 @@
-{
-  "job_name": "20261229-173100_review-dockerfiles_all_skills-0.1.14-dockerfiles",
-  "job_id": "de754358-0c01-4113-9f33-565256f3a9ef",
-  "harbor_version": "0.31.0",
-  "skills": [
-    ".cache/skills/0.1.14/dockerfiles"
-  ],
-  "trial_count_exported": 10
-}

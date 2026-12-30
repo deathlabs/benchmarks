@@ -72,6 +72,7 @@ eval: build fetch-skills
 	fi; \
 	harbor run --job-name "$(JOB)" -p "$(TARGET)" \
 		-a "$(HARNESS)" -m "$(MODEL)" --ak skip_install=true \
+		--artifact /app/findings.txt \
 		-k "$(K)" -n "$(N)" $(if $(SKILL_PATH),--skill "$(SKILL_PATH)"); \
 	printf '%s\n' "BENCH_REV=$$rev" "SKILL_ID=$(or $(SKILL_REF),local-$$commit)$(if $(SKILL_NAME),-$(SKILL_NAME))" "SKILL_COMMIT=$$commit" \
 		"HARNESS=$(HARNESS)" "HARNESS_VERSION=$(HARNESS_VERSION)" "MODEL=$(MODEL)" \

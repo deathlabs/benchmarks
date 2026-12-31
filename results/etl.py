@@ -48,7 +48,7 @@ def read_tool_calls(trial_dir):
         if action.get("type") != "tool":
             continue
         tool_calls += 1
-        if "SKILL.md" in json.dumps(action.get("arguments")):
+        if re.search(r"\.agents/skills/[\w.-]+/SKILL\.md", json.dumps(action.get("arguments"))):
             opened_skill = True
     return tool_calls, opened_skill
 

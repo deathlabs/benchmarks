@@ -1,0 +1,7 @@
+[features]
+plugins = false
+remote_plugin = false
+apps = false
+
+[skills.bundled]
+enabled = false

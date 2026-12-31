@@ -1,38 +1,10 @@
 # `benchmarks`
 
 This repository contains the benchmarks we use at deathlabs to evaluate agent performance.
-* [What do I do next?](#what-do-i-do-next)
 * [Making and testing a change](#making-and-testing-a-change)
 * [Comparing results](#comparing-results)
 * [Releasing a new benchmark version](#releasing-a-new-benchmark-version)
-
-## What do I do next?
-
-```mermaid
-flowchart TD
-    start([Start]) --> changed{"Did anything under<br>benchmarks/ change?"}
-
-    changed -- Yes --> validate["make validate\nto validate the benchmark"]
-    validate --> valid{"oracle scores 1<br>and nop scores 0?"}
-    valid -- Yes --> release["Commit, make release,<br>git push --follow-tags"]
-    valid -- No --> fix["Fix the task"] --> validate
-    release --> baseline["Run the baseline and the last<br>accepted skill with K=10"]
-    baseline --> pick
-
-    changed -- No --> pick["make view:<br>pick one failure"]
-    pick --> adr["Write a Proposed ADR"]
-    adr --> change["Make one skill change"]
-    change --> try["make eval SKILL=..."]
-    try --> better{"Looks better?"}
-    better -- Yes --> confirm["Commit the skill, then<br>make eval SKILL=... K=10"]
-    confirm --> still{"Still better?"}
-    still -- Yes --> accept["Mark the ADR Accepted"]
-    still -- No --> reject["Mark the ADR Rejected<br>and revert the change"]
-    better -- No --> reject
-    accept --> compare["make export-results,<br>then run the notebook"]
-    reject --> compare
-    compare --> pick
-```
+* [What do I do next?](#what-do-i-do-next)
 
 ## Making and testing a change
 
@@ -180,4 +152,32 @@ make eval K=10
 
 ```bash
 make eval K=10 SKILL=../skills/dockerfiles
+```
+
+## What do I do next?
+
+```mermaid
+flowchart TD
+    start([Start]) --> changed{"Did anything under<br>benchmarks/ change?"}
+
+    changed -- Yes --> validate["make validate\nto validate the benchmark"]
+    validate --> valid{"oracle scores 1<br>and nop scores 0?"}
+    valid -- Yes --> release["Commit, make release,<br>git push --follow-tags"]
+    valid -- No --> fix["Fix the task"] --> validate
+    release --> baseline["Run the baseline and the last<br>accepted skill with K=10"]
+    baseline --> pick
+
+    changed -- No --> pick["make view:<br>pick one failure"]
+    pick --> adr["Write a Proposed ADR"]
+    adr --> change["Make one skill change"]
+    change --> try["make eval SKILL=..."]
+    try --> better{"Looks better?"}
+    better -- Yes --> confirm["Commit the skill, then<br>make eval SKILL=... K=10"]
+    confirm --> still{"Still better?"}
+    still -- Yes --> accept["Mark the ADR Accepted"]
+    still -- No --> reject["Mark the ADR Rejected<br>and revert the change"]
+    better -- No --> reject
+    accept --> compare["make export-results,<br>then run the notebook"]
+    reject --> compare
+    compare --> pick
 ```

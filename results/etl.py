@@ -35,22 +35,23 @@ def read_findings(trial_dir):
 
 
 def read_tool_calls(trial_dir):
-    """Return (number of tool calls, whether any call mentions a SKILL.md)."""
+    """Return tool call count, whether a skill was opened, and skill names."""
     path = trial_dir / "agent" / "trajectory.atif-e.jsonl"
     if not path.is_file():
-        return None, None
+        return None, None, None
 
     tool_calls = 0
-    opened_skill = False
+    skills_read = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         event = json.loads(line).get("event") or {}
         action = event.get("action") or {}
         if action.get("type") != "tool":
             continue
         tool_calls += 1
-        if re.search(r"\.agents/skills/[\w.-]+/SKILL\.md", json.dumps(action.get("arguments"))):
-            opened_skill = True
-    return tool_calls, opened_skill
+        skills_read.update(
+            re.findall(r"\.agents/skills/([\w.-]+)/SKILL\.md", json.dumps(action.get("arguments")))
+        )
+    return tool_calls, bool(skills_read), sorted(skills_read)
 
 
 def read_trial(trial_dir):
@@ -63,7 +64,7 @@ def read_trial(trial_dir):
 
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     agent_result = result.get("agent_result") or {}
-    tool_calls, opened_skill = read_tool_calls(trial_dir)
+    tool_calls, opened_skill, skills_read = read_tool_calls(trial_dir)
 
     return {
         # The path ends in <benchmark>/<task>.
@@ -79,6 +80,7 @@ def read_trial(trial_dir):
         "cost_usd": agent_result.get("cost_usd"),
         "tool_calls": tool_calls,
         "opened_skill": opened_skill,
+        "skills_read": json.dumps(skills_read) if skills_read is not None else None,
     }
 
 
@@ -217,6 +219,12 @@ def summarize_setup(trials, ids, expected):
         column[f"Reported {finding_id} ({kind})"] = count
 
     column["Opened a Skill"] = f"{(trials['opened_skill'] == True).sum()}/{len(trials)}"
+    skills = sorted({
+        skill
+        for value in trials["skills_read"].dropna()
+        for skill in json.loads(value)
+    })
+    column["Skills Read"] = ", ".join(skills) if skills else "-"
     column["Mean Tool Calls"] = mean(trials["tool_calls"], 1)
     column["Mean Input Tokens"] = mean(trials["input_tokens"], 0)
     column["Mean Output Tokens"] = mean(trials["output_tokens"], 0)

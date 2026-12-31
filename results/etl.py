@@ -205,8 +205,8 @@ def mean(values, decimals):
 
 
 def summarize_setup(trials, ids, expected):
-    """Return one table column: {row label: value} for one setup."""
-    column = {"Passed": f"{trials['passed'].sum()}/{len(trials)}"}
+    """Return one table row: {metric label: value} for one setup."""
+    metrics = {"Passed": f"{trials['passed'].sum()}/{len(trials)}"}
 
     saved = trials["findings"].dropna()
     reported = Counter()
@@ -214,26 +214,26 @@ def summarize_setup(trials, ids, expected):
         reported.update(json.loads(findings))
 
     for finding_id in ids:
-        kind = "Expected" if finding_id in expected else "Extra"
         count = f"{reported[finding_id]}/{len(saved)}" if len(saved) else "-"
-        column[f"Reported {finding_id} ({kind})"] = count
+        metrics[finding_id] = count
 
-    column["Opened a Skill"] = f"{(trials['opened_skill'] == True).sum()}/{len(trials)}"
+    metrics["Opened a Skill"] = f"{(trials['opened_skill'] == True).sum()}/{len(trials)}"
     skills = sorted({
         skill
         for value in trials["skills_read"].dropna()
         for skill in json.loads(value)
     })
-    column["Skills Read"] = ", ".join(skills) if skills else "-"
-    column["Mean Tool Calls"] = mean(trials["tool_calls"], 1)
-    column["Mean Input Tokens"] = mean(trials["input_tokens"], 0)
-    column["Mean Output Tokens"] = mean(trials["output_tokens"], 0)
-    column["Mean Cost (USD)"] = mean(trials["cost_usd"], 4)
-    return column
+    metrics["Skills Read"] = ", ".join(skills) if skills else "-"
+    metrics["Mean Tool Calls"] = mean(trials["tool_calls"], 1)
+    metrics["Mean Input Tokens"] = mean(trials["input_tokens"], 0)
+    metrics["Mean Output Tokens"] = mean(trials["output_tokens"], 0)
+    cost = mean(trials["cost_usd"], 4)
+    metrics["Mean Cost (USD)"] = f"${cost}" if cost != "-" else cost
+    return metrics
 
 
 def task_table(trials, benchmark, task):
-    """Compare the setups on one task: one column per setup."""
+    """Compare the setups on one task: one row per setup."""
     expected = expected_findings(benchmark, task)
 
     # One row for every ID in the instruction, even if no agent reported it.
@@ -242,16 +242,17 @@ def task_table(trials, benchmark, task):
     others = set(expected)
     for findings in trials["findings"].dropna():
         others.update(json.loads(findings))
-    ids += sorted(others - set(ids))
+    ids = [finding_id for finding_id in ids if finding_id != "none"]
+    ids += sorted(others - set(ids) - {"none"})
 
-    columns = {}
+    rows = {}
     for setup, setup_trials in trials.groupby("setup"):
-        columns[setup] = summarize_setup(setup_trials, ids, expected)
+        rows[setup] = summarize_setup(setup_trials, ids, expected)
 
-    table = pd.DataFrame(columns)
+    table = pd.DataFrame.from_dict(rows, orient="index")
     # Show the baseline first.
-    ordered = sorted(table.columns, key=lambda name: (name != "baseline", name))
-    return table[ordered]
+    ordered = sorted(table.index, key=lambda name: (name != "baseline", name))
+    return table.loc[ordered]
 
 
 def view(results_dir=RESULTS_DIR):
@@ -264,13 +265,21 @@ def view(results_dir=RESULTS_DIR):
         version = release_version(benchmark, newest)
 
         for (harness, model), runs in current.groupby(["harness", "model"]):
-            display(Markdown(f"# {benchmark} {version} ({newest})"))
+            display(Markdown(f"# {benchmark} (Version: {version}, Commit: {newest})"))
             display(Markdown(f"## Harness: {harness}, Model: {model}"))
 
             for task, trials_for_task in runs.groupby("task"):
                 table = task_table(trials_for_task, benchmark, task)
-                # The task name spans the setup columns. "Metrics" labels the rows.
-                table.columns = pd.MultiIndex.from_tuples(
-                    [(task, setup) for setup in table.columns], names=[None, "Metrics"]
+                table.index.name = None
+                table.columns = [column.lower().replace("(usd)", "(USD)") for column in table.columns]
+                display(Markdown(f"### {task}"))
+                display(
+                    table.style
+                    .set_properties(**{"text-align": "left"})
+                    .set_table_styles([
+                        {
+                            "selector": "th.col_heading, th.row_heading",
+                            "props": [("white-space", "nowrap"), ("max-width", "max-content")],
+                        }
+                    ])
                 )
-                display(table)

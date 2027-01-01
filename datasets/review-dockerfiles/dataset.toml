@@ -1,0 +1,33 @@
+# Dataset manifest for deathlabs/review-dockerfiles
+# Add tasks using: harbor dataset add <org>/<name>
+# Publish using: harbor publish
+
+[dataset]
+name = "deathlabs/review-dockerfiles"
+version = "0.4.0"
+description = ""
+authors = []
+keywords = []
+
+[[tasks]]
+name = "deathlabs/build-stage-root"
+digest = "sha256:47dedfc5939267f613569065a5201bd625ff5e48ff9139bf94aa78a3540769f2"
+
+[[tasks]]
+name = "deathlabs/hidden-uid-zero"
+digest = "sha256:4f09bf8eb20364b763da926fd8f60eab2f094542075329540176df19e2c2fa70"
+
+[[tasks]]
+name = "deathlabs/runs-as-root"
+digest = "sha256:08ab91f9080c6e1ba8ba1d6f387361e043d3318774582f907700468ddc60b130"
+
+[[tasks]]
+name = "deathlabs/runs-as-nonroot"
+digest = "sha256:57b41de5b6ab89bc11a754509e7e9a59f99c875dda4a5131bb599242a0ecae7d"
+
+
+[metadata.local_task_paths]
+"deathlabs/build-stage-root" = "../../tasks/build-stage-root/1.1.0"
+"deathlabs/hidden-uid-zero" = "../../tasks/hidden-uid-zero/1.1.0"
+"deathlabs/runs-as-root" = "../../tasks/runs-as-root/1.2.0"
+"deathlabs/runs-as-nonroot" = "../../tasks/runs-as-nonroot/1.2.0"

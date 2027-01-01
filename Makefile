@@ -1,58 +1,71 @@
 .DEFAULT_GOAL := help
 
-BENCHMARK  ?= review-dockerfiles
-# Empty TASK means every task in the benchmark
-TASK       ?=
-HARNESS    ?= codex
-# Must match the version pinned in the task Dockerfiles
+DATASET   ?= review-dockerfiles
+# Empty TASK means every task in the dataset.
+TASK      ?=
+TASK_VERSION ?=
+HARNESS   ?= codex
+# Must match the version pinned in the task Dockerfiles.
 HARNESS_VERSION ?= 0.180.0
-MODEL      ?= openai/gpt-6-luna
-K          ?= 3
-MIN_K      ?= 10
-N          ?= 4
+MODEL     ?= openai/gpt-6-luna
+K         ?= 3
+MIN_K     ?= 10
+N         ?= 4
 
 # SKILL_REF = released tag to fetch. SKILL = local folder you are editing.
 SKILL_REPO ?= https://github.com/cyberphor/skills.git
 SKILL_REF  ?=
 SKILL      ?=
-# With SKILL_REF, empty loads the whole pack; a name such as dockerfiles loads one skill
+# With SKILL_REF, empty loads the whole pack; a name such as dockerfiles loads one skill.
 SKILL_NAME ?=
 
-BENCH_DIR   = benchmarks/$(BENCHMARK)
-TARGET      = $(BENCH_DIR)$(if $(TASK),/$(TASK))
+PYTHON      = uv run --project results python
 SKILL_CACHE = .cache/skills/$(SKILL_REF)
 SKILL_PATH  = $(or $(SKILL),$(if $(SKILL_REF),$(SKILL_CACHE)$(if $(SKILL_NAME),/$(SKILL_NAME))))
 LABEL       = $(if $(SKILL),skills-local,$(if $(SKILL_REF),skills-$(SKILL_REF)$(if $(SKILL_NAME),-$(SKILL_NAME)),no-skills))
 STAMP      := $(shell date +%Y%m%d-%H%M%S)
-JOB         = $(STAMP)_$(BENCHMARK)_$(or $(TASK),all)_$(LABEL)
+JOB         = $(STAMP)_$(DATASET)_$(or $(TASK),all)_$(LABEL)
+TASK_ARG    = $(if $(TASK),--task "$(TASK)")
 
-.PHONY: help build validate fetch-skills eval view export-results release
+.PHONY: help init-dataset add-task build check-dataset validate fetch-skills eval view export-results release release-task
 .SILENT:
 
 help:
-	echo "make build [TASK=x]                     build images named in task.toml"
-	echo "make validate [TASK=x]                  oracle and nop checks"
-	echo "make eval [TASK=x]                      baseline, no skills"
-	echo "make eval SKILL=path                    local skills you are editing"
-	echo "make eval SKILL_REF=0.1.14 K=10         released skills"
-	echo "make view                               open Harbor results"
-	echo "make export-results TASK=x BASE=jobs/a CAND=jobs/b"
-	echo "make release VERSION=0.2.0              tag the benchmark"
+	printf '  %-54s    %s\n' \
+		'make build [DATASET=x] [TASK=x]' 'build pinned task images' \
+		'make check-dataset [DATASET=x] [TASK=x]' 'check manifest and task pins' \
+		'make validate [DATASET=x] [TASK=x]' 'oracle and nop checks' \
+		'make eval [DATASET=x] [TASK=x]' 'baseline, no skills' \
+		'make eval SKILL=path' 'local skills you are editing' \
+		'make eval SKILL_REF=0.1.15 SKILL_NAME=dockerfiles K=10' 'evaluate a released skill' \
+		'make init-dataset DATASET=x VERSION=0.1.0' 'create a Harbor dataset manifest' \
+		'make add-task DATASET=x TASK=x TASK_VERSION=1.0.0' 'pin a task snapshot in a dataset' \
+		'make release-task TASK=x TASK_VERSION=1.0.0' 'release an immutable task snapshot' \
+		'make release DATASET=x VERSION=0.1.0' 'release a dataset' \
+		'make view' 'open Harbor results' \
+		'make export-results' 'export clean evaluation runs'
 
-# Runs before validate and eval, so an edited target is never tested stale
+# Runs before validation and evaluation so Harbor only sees manifest-pinned snapshots.
+check-dataset:
+	$(PYTHON) scripts/datasets.py check --dataset "$(DATASET)" $(TASK_ARG)
+
+init-dataset:
+	test -n "$(VERSION)" || { echo "[x] Set VERSION, for example VERSION=0.1.0"; exit 1; }
+	$(PYTHON) scripts/datasets.py init --dataset "$(DATASET)" --version "$(VERSION)"
+
+add-task:
+	test -n "$(TASK)" || { echo "[x] Set TASK"; exit 1; }
+	test -n "$(TASK_VERSION)" || { echo "[x] Set TASK_VERSION"; exit 1; }
+	$(PYTHON) scripts/datasets.py add-task --dataset "$(DATASET)" --task "$(TASK)" --version "$(TASK_VERSION)"
+
 build:
-	set -e; seen=" "; \
-	for dir in $(BENCH_DIR)/$(or $(TASK),*)/; do \
-		image=$$(sed -n 's/^docker_image *= *"\(.*\)".*/\1/p' "$$dir/task.toml"); \
-		[ -n "$$image" ] || continue; \
-		case "$$seen" in *" $$image "*) echo "[x] Two tasks share the image $$image"; exit 1;; esac; \
-		seen="$$seen$$image "; \
-		docker build -q -t "$$image" "$${dir}environment"; \
-	done
+	$(PYTHON) scripts/datasets.py build --dataset "$(DATASET)" $(TASK_ARG)
 
 validate: build
-	harbor run --job-name "$(STAMP)_$(BENCHMARK)_oracle" -p "$(TARGET)" -a oracle -k 1
-	harbor run --job-name "$(STAMP)_$(BENCHMARK)_nop" -p "$(TARGET)" -a nop -k 1
+	set -e; \
+	stage=$$($(PYTHON) scripts/datasets.py stage --dataset "$(DATASET)" $(TASK_ARG)); \
+	harbor run --job-name "$(STAMP)_$(DATASET)_$(or $(TASK),all)_oracle" -p "$$stage" -a oracle -k 1; \
+	harbor run --job-name "$(STAMP)_$(DATASET)_$(or $(TASK),all)_nop" -p "$$stage" -a nop -k 1
 
 fetch-skills:
 	if [ -z "$(SKILL)" ] && [ -n "$(SKILL_REF)" ] && [ ! -d "$(SKILL_CACHE)" ]; then \
@@ -61,23 +74,21 @@ fetch-skills:
 
 eval: build fetch-skills
 	set -e; \
-	rev=$$(git rev-parse --short "HEAD:$(BENCH_DIR)"); \
-	if [ -n "$$(git status --porcelain -- "$(BENCH_DIR)")" ]; then rev=$$rev-dirty; fi; \
-	commit=none; \
 	if [ -n "$(SKILL_PATH)" ]; then \
 		test -d "$(SKILL_PATH)" || { echo "[x] No such skill folder: $(SKILL_PATH)"; exit 1; }; \
 		ls "$(SKILL_PATH)"/SKILL.md "$(SKILL_PATH)"/*/SKILL.md 2>/dev/null | grep -q . \
 			|| { echo "[x] No SKILL.md in $(SKILL_PATH) or its subfolders"; exit 1; }; \
 		commit=$$(git -C "$(SKILL_PATH)" describe --always --dirty 2>/dev/null || echo unknown); \
-	fi; \
-	harbor run --job-name "$(JOB)" -p "$(TARGET)" \
+	else commit=none; fi; \
+	stage=$$($(PYTHON) scripts/datasets.py stage --dataset "$(DATASET)" $(TASK_ARG)); \
+	harbor run --job-name "$(JOB)" -p "$$stage" \
 		-a "$(HARNESS)" -m "$(MODEL)" --ak skip_install=true \
 		--artifact /app/findings.txt \
 		--ak config=harnesses/codex.toml \
 		-k "$(K)" -n "$(N)" $(if $(SKILL_PATH),--skill "$(SKILL_PATH)"); \
-	printf '%s\n' "BENCH_REV=$$rev" "SKILL_ID=$(or $(SKILL_REF),local-$$commit)$(if $(SKILL_NAME),-$(SKILL_NAME))" "SKILL_COMMIT=$$commit" \
-		"HARNESS=$(HARNESS)" "HARNESS_VERSION=$(HARNESS_VERSION)" "MODEL=$(MODEL)" \
-		> "jobs/$(JOB)/make.env"; \
+	metadata=$$($(PYTHON) scripts/datasets.py metadata --dataset "$(DATASET)" $(TASK_ARG)); \
+	{ printf '%s\n' "$$metadata"; printf '%s\n' "SKILL_ID=$(or $(SKILL_REF),local-$$commit)$(if $(SKILL_NAME),-$(SKILL_NAME))" "SKILL_COMMIT=$$commit" \
+		"HARNESS=$(HARNESS)" "HARNESS_VERSION=$(HARNESS_VERSION)" "MODEL=$(MODEL)"; } > "jobs/$(JOB)/make.env"; \
 	echo "[+] jobs/$(JOB)"
 
 view:
@@ -86,7 +97,11 @@ view:
 export-results:
 	PYTHONPATH=results uv run --project results python -c 'from etl import export_all; export_all(min_trials=$(MIN_K))'
 
+release-task:
+	test -n "$(TASK)" || { echo "[x] Set TASK"; exit 1; }
+	test -n "$(TASK_VERSION)" || { echo "[x] Set TASK_VERSION"; exit 1; }
+	$(PYTHON) scripts/datasets.py release-task --task "$(TASK)" --version "$(TASK_VERSION)"
+
 release:
-	test -n "$(VERSION)" || { echo "[x] Set VERSION, for example VERSION=0.2.0"; exit 1; }
-	test -z "$$(git status --porcelain -- "$(BENCH_DIR)")" || { echo "[x] Commit benchmark changes first"; exit 1; }
-	git tag -a "$(BENCHMARK)-$(VERSION)" -m "$(BENCHMARK) $(VERSION)"
+	test -n "$(VERSION)" || { echo "[x] Set VERSION, for example VERSION=0.4.0"; exit 1; }
+	$(PYTHON) scripts/datasets.py release-dataset --dataset "$(DATASET)" --version "$(VERSION)"

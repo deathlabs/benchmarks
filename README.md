@@ -1,183 +1,123 @@
-# `benchmarks`
+# Harbor Datasets
 
-This repository contains the benchmarks we use at deathlabs to evaluate agent performance.
-* [Making and testing a change](#making-and-testing-a-change)
-* [Comparing results](#comparing-results)
-* [Releasing a new benchmark version](#releasing-a-new-benchmark-version)
-* [What do I do next?](#what-do-i-do-next)
+This repository contains versioned Harbor task snapshots, datasets that compose those tasks, and the tools used to validate and evaluate them.
 
-## Making and testing a change
+## Repository Layout
 
-Make one change to a skill at a time, and write an Architecture Decision Record (ADR) for each. Run `source ~/.env` first if you haven't in this terminal.
+* `tasks/<task>/<version>/` contains one complete, versioned Harbor task snapshot.
+* `datasets/<dataset>/dataset.toml` lists task names and Harbor content digests.
+* Each dataset manifest's `metadata.local_task_paths` maps those task names to versioned directories in this repository.
+* `results/` contains the ETL, notebook, and exported evaluation data.
 
-**Step 1.** Pick one failure from the last run you kept.
+A task snapshot's directory version must match `[task].version` in its `task.toml`. Its `docker_image` must be `harbor-env-<task>:<version>` (for example, `harbor-env-build-stage-root:1.1.0`). A task snapshot becomes immutable when its task release tag is created.
 
-```bash
-make view
-```
+## Add Or Change A Task
 
-**Step 2.** Write an [ADR](#adr-template) with the status `Proposed`.
-
-**Step 3.** Make one change to the skill.
-
-**Step 4.** Try it with a few trials.
+Create a dataset manifest before adding its first task:
 
 ```bash
-make eval SKILL=../skills/dockerfiles
+make init-dataset DATASET=<dataset> VERSION=0.1.0
 ```
 
-**Step 5.** If it looks better, commit the change in the skills repository, then confirm it with 10 trials per task.
+Create a new snapshot for every task change. Do not edit a released task snapshot in place.
+
+Harbor's task initializer creates a directory named after the task, so scaffold it first and move the result into the versioned path:
 
 ```bash
-make eval SKILL=../skills/dockerfiles K=10
+harbor task init deathlabs/<task> --tasks-dir .cache/task-scaffold --verifier-mode shared
 ```
-
-**Step 6.** Record the scores in the ADR and set its status to `Accepted` or `Rejected`. If you reject the change, revert it in the skills repository.
-
-To evaluate a released version of a skill instead of a local folder:
 
 ```bash
-make eval SKILL_REF=0.1.14 SKILL_NAME=dockerfiles K=10
+mkdir -p tasks/<task>
+mv .cache/task-scaffold/<task> tasks/<task>/<version>
 ```
 
-### ADR template
+Set `[task].version` and the versioned Docker image name in `task.toml`. Add the snapshot to each dataset that should include it:
 
-Save each ADR as `results/<benchmark>/ADR-<id>.md`. Number them in order, starting at `0001`.
-
-Keep rejected ADRs, so you don't try the same change twice. If a later change replaces an accepted one, set the old status to `Superseded` and link to the new ADR.
-
-Use the following template.
-
-```markdown
-# ADR-0001: Short name of the change
-
-## Decision
-
-**What are we proposing and/or going to do?**
-
-The one change to the skill, with its commit hash.
-
-## Context
-
-**What is motivating this change?**
-
-The failure seen, the task it happened in and why we think it happened.
-
-Benchmark: review-dockerfiles <version>. Runs use K=10.
-
-| Task | Before | After |
-|---|---|---|
-| runs-as-root | /10 | /10 |
-| runs-as-nonroot | /10 | /10 |
-
-Before: `<job name of the last kept run>`
-After: `<job name of this run>`
-
-## Consequences
-
-**What will become easier to do because of this change?**
-
-**What will become harder to do because of this change?**
-
-**How does this change increase or reduce the current level of risk (in the context of security, privacy, financial, and/or performance)?**
-
-## Status
-
-**What is the status of this change (i.e., proposed, accepted, rejected, deprecated, or superseded)?**
-
-Proposed.
-
-**If the change has been superseded, what URL can we use to read and reference the new Architecture Decision Record?**
-
-n/a
+```bash
+make add-task DATASET=<dataset> TASK=<task> TASK_VERSION=<version>
 ```
 
-## Comparing results
+This command updates Harbor's task digest and the local task path in `dataset.toml`. Update the dataset version after changing its membership or adopting a task version.
 
-**Step 1.** Export the results.
+Task snapshots use semantic versions. Use a minor version for a change that can affect agent scores and a patch version for a change that cannot. For datasets below `1.0.0`, use a minor dataset version for score-affecting changes, such as task membership or instructions, and a patch version for changes that cannot affect scores.
+
+## Validate And Release
+
+Validation builds the task images, checks Harbor digests and local paths, and runs Harbor's `oracle` and `nop` agents. The expected result is reward 1 for `oracle` and reward 0 for `nop`.
+
+Validate a whole dataset:
+
+```bash
+make validate DATASET=<dataset>
+```
+
+Validate one dataset member:
+
+```bash
+make validate DATASET=<dataset> TASK=<task>
+```
+
+After the task and dataset changes are committed, release each new task snapshot and dataset version. Task tags use `task-<task>-<version>` and dataset tags use `<dataset>-<version>`. Neither tag format uses a `v` prefix.
+
+```bash
+make release-task TASK=<task> TASK_VERSION=<version>
+```
+
+```bash
+make release DATASET=<dataset> VERSION=<version>
+```
+
+The local release commands require the relevant files to be committed, prevent reuse of a release tag, and ensure released task snapshots have not changed. Dataset evaluation metadata includes a content fingerprint of the manifest and referenced tracked task files, plus the full repository commit. Untracked files in a referenced task make a run dirty. The local Harbor runner stages links to the manifest's task snapshots because Harbor's local path option runs task directories.
+
+## Evaluate Skills
+
+Write one ADR for each skill change at the root of the skills repository, using a single repository-wide sequence such as `ADR-0001.md`. Follow the writing guidance in `../skills/adr/SKILL.md` and consult its examples. Include the dataset and task versions, the before and after job names, and the evidence for the change. Keep rejected ADRs. If a later change replaces an accepted one, mark the old ADR as superseded and link to the new ADR.
+
+Run a first evaluation with a few trials:
+
+```bash
+make eval DATASET=review-dockerfiles SKILL=../skills/dockerfiles
+```
+
+If it looks better, commit the skill and confirm with 10 trials per task:
+
+```bash
+make eval DATASET=review-dockerfiles SKILL=../skills/dockerfiles K=10
+```
+
+To evaluate a released skill version:
+
+```bash
+make eval DATASET=review-dockerfiles SKILL_REF=0.1.15 SKILL_NAME=dockerfiles K=10
+```
+
+Runs with uncommitted dataset/task changes or uncommitted skills are marked dirty and excluded from export.
+
+## Findings Analysis Contract
+
+Every task analyzed for findings must include `solution/expected-findings.json`, a JSON array of canonical finding IDs. Use an empty array when no findings are expected.
+
+The agent writes `/app/findings.txt` with one finding ID per line, sorted and unique. Leave the file empty when there are no findings. The Harbor verifier continues to determine the pass score. ETL separately reports correct findings, false positives, missed findings, precision, and recall.
+
+## Compare Results
+
+Export clean evaluation runs with at least 10 trials per task:
 
 ```bash
 make export-results
 ```
 
-This exports every `make eval` run that has at least 10 trials per task and no uncommitted benchmark or skill changes. Runs without skills are the baselines. To include smaller runs, add `MIN_K=3`.
-
-**Step 2.** Open `results/analysis.ipynb` and run it. It compares the setups on the newest benchmark version.
-
-## Releasing a new benchmark version
-
-We release new benchmark versions whenever we add, update, or delete a task to a benchmark. While a benchmark's version is below 1.0.0, we increment the minor version (0.1.0 becomes 0.2.0) when a change can affect scores, such as adding or deleting a task or changing how a task is scored. We increment the patch version (0.1.0 becomes 0.1.1) when a change can't affect scores. Below describes how the release process works. 
-
-**Step 1.** Load your API key. 
+Include smaller runs when needed:
 
 ```bash
-source ~/.env
+make export-results MIN_K=3
 ```
 
-**Step 2.** Make the change. 
+Open `results/analysis.ipynb` to compare setups on the newest clean dataset revision. Historical CSV files with the earlier result schema are retained but ignored by the new ETL.
 
-**Step 3.** If you changed a task's instruction, environment or tests, increment `version` under `[task]` in its `task.toml`.
+## What To Do Next
 
-**Step 4.** Run the command below to validate the tasks. `oracle` should score 1 and `nop` should score 0 on every task.
+If a task or dataset changed, validate it, commit the files, release its task and dataset versions, then establish a new baseline and run the last accepted skill with `K=10`.
 
-```bash
-make validate
-```
-
-**Step 5.** Commit the change.
-
-```bash
-git add -A && git commit -m "Update benchmark X scoring criteria"
-```
-
-**Step 6.** Tag the new version. 
-
-```bash
-make release VERSION=0.2.0
-```
-
-**Step 7.** Push the commit and the tag.
-
-```bash
-git push --follow-tags
-```
-
-**Step 8.** Establish a baseline for the benchmark. This is an evaluation of having the harness and model attempt to complete the tasks within the benchmark without using agent skills. 
-
-```bash
-make eval K=10
-```
-
-**Step 9.** Run an evaluation that has the harness and model attempt to complete the tasks within the benchmark with using agent skills. 
-
-```bash
-make eval K=10 SKILL=../skills/dockerfiles
-```
-
-## What do I do next?
-
-```mermaid
-flowchart TD
-    start([Start]) --> changed{"Did anything under<br>benchmarks/ change?"}
-
-    changed -- Yes --> validate["make validate\nto validate the benchmark"]
-    validate --> valid{"oracle scores 1<br>and nop scores 0?"}
-    valid -- Yes --> release["Commit, make release,<br>git push --follow-tags"]
-    valid -- No --> fix["Fix the task"] --> validate
-    release --> baseline["Run the baseline and the last<br>accepted skill with K=10"]
-    baseline --> pick
-
-    changed -- No --> pick["make view:<br>pick one failure"]
-    pick --> adr["Write a Proposed ADR"]
-    adr --> change["Make one skill change"]
-    change --> try["make eval SKILL=..."]
-    try --> better{"Looks better?"}
-    better -- Yes --> confirm["Commit the skill, then<br>make eval SKILL=... K=10"]
-    confirm --> still{"Still better?"}
-    still -- Yes --> accept["Mark the ADR Accepted"]
-    still -- No --> reject["Mark the ADR Rejected<br>and revert the change"]
-    better -- No --> reject
-    accept --> compare["make export-results,<br>then run the notebook"]
-    reject --> compare
-    compare --> pick
-```
+If no dataset changed, use `make view` to pick a failure, write a proposed ADR, make one skill change, and compare the before and after runs.

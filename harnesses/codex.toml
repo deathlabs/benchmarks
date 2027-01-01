@@ -1,3 +1,5 @@
+model_reasoning_effort = "medium"
+
 [features]
 plugins = false
 remote_plugin = false

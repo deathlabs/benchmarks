@@ -1,0 +1,17 @@
+# Dataset manifest for deathlabs/resolve-security-findings
+# Add tasks using: harbor dataset add <org>/<name>
+# Publish using: harbor publish
+
+[dataset]
+name = "deathlabs/resolve-security-findings"
+version = "0.1.0"
+description = ""
+authors = []
+keywords = []
+
+[[tasks]]
+name = "deathlabs/vulnerable-transitive-package"
+digest = "sha256:353b8b5e6cad950163849e1a99b68a8612e811eb7e201145a9067536b2e451d3"
+
+[metadata.local_task_paths]
+"deathlabs/vulnerable-transitive-package" = "../../tasks/vulnerable-transitive-package/1.0.0"

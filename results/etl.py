@@ -1,13 +1,8 @@
-"""Export Harbor eval results to CSV and compare setups in tables.
-
-    export_all()  jobs/ -> results/<benchmark>/<job name>.csv, one row per trial
-    view()        one table per task, for the newest benchmark version
-"""
+"""Export Harbor dataset evaluations and compare setups in notebook tables."""
 
 import json
 import re
-import subprocess
-from collections import Counter
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -15,6 +10,10 @@ from IPython.display import Markdown, display
 
 RESULTS_DIR = Path(__file__).resolve().parent
 REPO_DIR = RESULTS_DIR.parent
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+from scripts.datasets import release_version  # noqa: E402
 
 
 def read_json(path):
@@ -22,16 +21,15 @@ def read_json(path):
 
 
 def read_findings(trial_dir):
-    """Return the IDs the agent reported as a JSON list, or None if not saved."""
+    """Return reported IDs as a set; a missing artifact means an empty report."""
     path = trial_dir / "artifacts" / "app" / "findings.txt"
     if not path.is_file():
-        return None
-
-    ids = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            ids.add(line.strip())
-    return json.dumps(sorted(ids))
+        return set()
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
 
 
 def read_tool_calls(trial_dir):
@@ -54,27 +52,57 @@ def read_tool_calls(trial_dir):
     return tool_calls, bool(skills_read), sorted(skills_read)
 
 
-def read_trial(trial_dir):
-    """Return what we keep about one trial."""
+def task_name_from_path(task_path, task_versions):
+    """Find a task short name in Harbor's local task path."""
+    parts = Path(task_path).parts
+    matches = [part for part in parts if part in task_versions]
+    if matches:
+        return matches[-1]
+    raise ValueError(f"Task path does not identify a task in this run: {task_path}")
+
+
+def expected_findings(task, version):
+    """Read the machine-readable answer key for one task snapshot."""
+    path = REPO_DIR / "tasks" / task / version / "solution" / "expected-findings.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing findings answer key: {path}")
+    value = read_json(path)
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item for item in value
+    ):
+        raise ValueError(f"Findings answer key must be an array of non-empty strings: {path}")
+    if len(set(value)) != len(value):
+        raise ValueError(f"Findings answer key contains duplicate IDs: {path}")
+    return set(value)
+
+
+def read_trial(trial_dir, dataset, task_versions):
+    """Return the data we keep about one trial."""
     result = read_json(trial_dir / "result.json")
 
     task_path = (result.get("task_id") or {}).get("path")
     if task_path is None:
         task_path = result["config"]["task"]["path"]
+    task = task_name_from_path(task_path, task_versions)
+    version = task_versions[task]
 
     rewards = (result.get("verifier_result") or {}).get("rewards") or {}
     agent_result = result.get("agent_result") or {}
     tool_calls, opened_skill, skills_read = read_tool_calls(trial_dir)
+    reported = read_findings(trial_dir)
+    expected = expected_findings(task, version)
 
     return {
-        # The path ends in <benchmark>/<task>.
-        "benchmark": Path(task_path).parts[-2],
-        "task": Path(task_path).parts[-1],
+        "dataset": dataset,
+        "task": task,
+        "task_version": version,
         "trial_name": trial_dir.name,
         "started_at": result.get("started_at"),
-        # A trial without a reward counts as a failure.
         "passed": rewards.get("reward") == 1,
-        "findings": read_findings(trial_dir),
+        "findings": json.dumps(sorted(reported)),
+        "true_positives": len(reported & expected),
+        "false_positives": len(reported - expected),
+        "false_negatives": len(expected - reported),
         "input_tokens": agent_result.get("n_input_tokens"),
         "output_tokens": agent_result.get("n_output_tokens"),
         "cost_usd": agent_result.get("cost_usd"),
@@ -85,7 +113,7 @@ def read_trial(trial_dir):
 
 
 def read_make_env(job_dir):
-    """Read the KEY=value file that `make eval` writes into a job directory."""
+    """Read the KEY=value file written into a job directory by make eval."""
     values = {}
     for line in (job_dir / "make.env").read_text(encoding="utf-8").splitlines():
         key, value = line.split("=", 1)
@@ -95,16 +123,19 @@ def read_make_env(job_dir):
 
 def reason_to_skip(env):
     """Return why a run cannot be reproduced, or None if it can."""
-    if env["BENCH_REV"].endswith("-dirty"):
-        return "uncommitted benchmark changes"
+    if env["DATASET_REV"].endswith("-dirty"):
+        return "uncommitted dataset or task changes"
     if env["SKILL_COMMIT"].endswith("-dirty") or env["SKILL_COMMIT"] == "unknown":
         return "uncommitted or untracked skill"
     return None
 
 
 def export_job(job_dir, results_dir, min_trials):
-    """Write one CSV per benchmark for this job."""
+    """Write one CSV for one dataset evaluation job."""
     env = read_make_env(job_dir)
+    if "DATASET_REV" not in env:
+        print(f"[-] Skipped {job_dir.name}: legacy run metadata")
+        return
     reason = reason_to_skip(env)
     if reason:
         print(f"[-] Skipped {job_dir.name}: {reason}")
@@ -112,90 +143,61 @@ def export_job(job_dir, results_dir, min_trials):
 
     agent = read_json(job_dir / "config.json")["agents"][0]
     setup = env["SKILL_ID"] if agent.get("skills") else "baseline"
+    task_versions = json.loads(env["TASK_VERSIONS"])
 
     trials = []
     for result_path in sorted(job_dir.glob("*__*/result.json")):
-        trials.append(read_trial(result_path.parent))
+        trials.append(read_trial(result_path.parent, env["DATASET"], task_versions))
     if not trials:
         print(f"[-] Skipped {job_dir.name}: no finished trials")
         return
 
     table = pd.DataFrame(trials)
-    table["benchmark_version"] = env["BENCH_REV"]
+    table["dataset_version"] = env["DATASET_VERSION"]
+    table["dataset_revision"] = env["DATASET_REV"]
     table["setup"] = setup
     table["harness"] = f"{env['HARNESS']} {env['HARNESS_VERSION']}"
     table["model"] = env["MODEL"]
     table["job_name"] = job_dir.name
 
-    # Drop tasks that do not have enough trials.
-    trials_per_task = table.groupby(["benchmark", "task"])["trial_name"].transform("count")
+    trials_per_task = table.groupby(
+        ["dataset", "task", "task_version"]
+    )["trial_name"].transform("count")
     for task in sorted(table.loc[trials_per_task < min_trials, "task"].unique()):
         print(f"[-] Skipped {job_dir.name} / {task}: fewer than {min_trials} trials")
     table = table[trials_per_task >= min_trials]
+    if table.empty:
+        return
 
-    for benchmark, rows in table.groupby("benchmark"):
-        destination = results_dir / benchmark / f"{job_dir.name}.csv"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        rows.to_csv(destination, index=False)
-        print(f"[+] Exported {len(rows)} trials to {destination}")
+    destination = results_dir / env["DATASET"] / f"{job_dir.name}.csv"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(destination, index=False)
+    print(f"[+] Exported {len(table)} trials to {destination}")
 
 
 def export_all(jobs_dir="jobs", results_dir=RESULTS_DIR, min_trials=10):
-    """Export every `make eval` job. Oracle and nop jobs have no make.env."""
+    """Export every clean make eval job. Oracle and nop jobs have no make.env."""
     for env_path in sorted(Path(jobs_dir).glob("*/make.env")):
         job_dir = env_path.parent
         try:
             export_job(job_dir, Path(results_dir), min_trials)
-        except (OSError, KeyError, ValueError) as error:
+        except (OSError, KeyError, TypeError, ValueError) as error:
             print(f"[x] Failed {job_dir.name}: {error}")
 
 
 def load_trials(results_dir):
-    """Load the exported CSV files: results/<benchmark>/<job name>.csv."""
-    paths = sorted(Path(results_dir).glob("*/*.csv"))
-    if not paths:
-        raise FileNotFoundError("No exports found. Run make export-results first.")
-
-    text_columns = {"benchmark_version": str, "findings": str}
-    frames = [pd.read_csv(path, dtype=text_columns) for path in paths]
+    """Load dataset-schema exports and ignore exports with the earlier schema."""
+    frames = []
+    for path in sorted(Path(results_dir).glob("*/*.csv")):
+        table = pd.read_csv(path)
+        if "dataset" not in table.columns or "dataset_revision" not in table.columns:
+            continue
+        frames.append(table)
+    if not frames:
+        raise FileNotFoundError(
+            "No dataset-schema exports found. Run make export-results first."
+        )
     return pd.concat(frames, ignore_index=True)
-
-
-def expected_findings(benchmark, task):
-    """Read the answer key: the quoted IDs in the task's solve.sh."""
-    path = REPO_DIR / "benchmarks" / benchmark / task / "solution" / "solve.sh"
-    if not path.is_file():
-        return set()
-    # Matches 'runs-as-root' or "none", but not the '%s\n' given to printf.
-    return set(re.findall(r"""['"]([a-z][a-z-]*)['"]""", path.read_text(encoding="utf-8")))
-
-
-def listed_findings(benchmark, task):
-    """Return the IDs listed in the task's instruction.md, in the order written."""
-    path = REPO_DIR / "benchmarks" / benchmark / task / "instruction.md"
-    if not path.is_file():
-        return []
-    # Matches lines such as:  - `runs-as-root`: the image runs as root
-    return re.findall(r"^\s*-\s*`([a-z][a-z-]*)`:", path.read_text(encoding="utf-8"), re.MULTILINE)
-
-
-def git(*arguments):
-    """Run a git command in the repository and return its output."""
-    done = subprocess.run(["git", *arguments], cwd=REPO_DIR, capture_output=True, text=True)
-    return done.stdout.strip()
-
-
-def release_version(benchmark, revision):
-    """Return the version tagged for this benchmark revision.
-
-    The revision is a short Git hash of benchmarks/<benchmark>/. A release
-    tag matches when that folder has the same hash in the tagged commit.
-    """
-    for tag in git("tag", "--list", f"{benchmark}-*", "--sort=version:refname").splitlines():
-        if git("rev-parse", f"{tag}:benchmarks/{benchmark}").startswith(revision):
-            # review-dockerfiles-v0.2.0 -> 0.2.0
-            return tag.removeprefix(f"{benchmark}-").removeprefix("v")
-    return "unreleased"
 
 
 def mean(values, decimals):
@@ -204,18 +206,31 @@ def mean(values, decimals):
     return f"{values.mean():,.{decimals}f}"
 
 
-def summarize_setup(trials, ids, expected):
-    """Return one table row: {metric label: value} for one setup."""
-    metrics = {"Passed": f"{trials['passed'].sum()}/{len(trials)}"}
-
-    saved = trials["findings"].dropna()
-    reported = Counter()
-    for findings in saved:
-        reported.update(json.loads(findings))
-
-    for finding_id in ids:
-        count = f"{reported[finding_id]}/{len(saved)}" if len(saved) else "-"
-        metrics[finding_id] = count
+def summarize_setup(trials):
+    """Return aggregate evaluation and findings metrics for one setup."""
+    true_positives = int(trials["true_positives"].sum())
+    false_positives = int(trials["false_positives"].sum())
+    false_negatives = int(trials["false_negatives"].sum())
+    precision_denominator = true_positives + false_positives
+    recall_denominator = true_positives + false_negatives
+    precision = (
+        f"{true_positives / precision_denominator:.3f}"
+        if precision_denominator
+        else "-"
+    )
+    recall = (
+        f"{true_positives / recall_denominator:.3f}"
+        if recall_denominator
+        else "-"
+    )
+    metrics = {
+        "Passed": f"{trials['passed'].sum()}/{len(trials)}",
+        "Correct Findings": true_positives,
+        "False Positives": false_positives,
+        "Missed Findings": false_negatives,
+        "Precision": precision,
+        "Recall": recall,
+    }
 
     metrics["Opened a Skill"] = f"{(trials['opened_skill'] == True).sum()}/{len(trials)}"
     skills = sorted({
@@ -228,58 +243,56 @@ def summarize_setup(trials, ids, expected):
     metrics["Mean Input Tokens"] = mean(trials["input_tokens"], 0)
     metrics["Mean Output Tokens"] = mean(trials["output_tokens"], 0)
     cost = mean(trials["cost_usd"], 4)
-    metrics["Mean Cost (USD)"] = f"${cost}" if cost != "-" else cost
+    metrics["Mean Cost (USD)"] = "$" + cost if cost != "-" else cost
     return metrics
 
 
-def task_table(trials, benchmark, task):
-    """Compare the setups on one task: one row per setup."""
-    expected = expected_findings(benchmark, task)
-
-    # One row for every ID in the instruction, even if no agent reported it.
-    ids = listed_findings(benchmark, task)
-    # Then any other ID that was expected or reported, such as a typo.
-    others = set(expected)
-    for findings in trials["findings"].dropna():
-        others.update(json.loads(findings))
-    ids = [finding_id for finding_id in ids if finding_id != "none"]
-    ids += sorted(others - set(ids) - {"none"})
-
-    rows = {}
-    for setup, setup_trials in trials.groupby("setup"):
-        rows[setup] = summarize_setup(setup_trials, ids, expected)
-
+def task_table(trials):
+    """Compare setups for one task snapshot."""
+    rows = {
+        setup: summarize_setup(setup_trials)
+        for setup, setup_trials in trials.groupby("setup")
+    }
     table = pd.DataFrame.from_dict(rows, orient="index")
-    # Show the baseline first.
     ordered = sorted(table.index, key=lambda name: (name != "baseline", name))
     return table.loc[ordered]
 
 
 def view(results_dir=RESULTS_DIR):
-    """Show the newest version of each benchmark, with a table per task."""
+    """Show the newest released dataset revision, with a table per task version."""
     trials = load_trials(results_dir)
 
-    for benchmark, benchmark_trials in trials.groupby("benchmark"):
-        newest = benchmark_trials.sort_values("started_at")["benchmark_version"].iloc[-1]
-        current = benchmark_trials[benchmark_trials["benchmark_version"] == newest]
-        version = release_version(benchmark, newest)
+    for dataset, dataset_trials in trials.groupby("dataset"):
+        newest = (
+            dataset_trials.sort_values("started_at")["dataset_revision"].iloc[-1]
+        )
+        current = dataset_trials[dataset_trials["dataset_revision"] == newest]
+        version = release_version(dataset, newest)
 
         for (harness, model), runs in current.groupby(["harness", "model"]):
-            display(Markdown(f"# {benchmark} (Version: {version}, Commit: {newest})"))
+            display(Markdown(f"# {dataset} (Version: {version}, Revision: {newest})"))
             display(Markdown(f"## Harness: {harness}, Model: {model}"))
 
-            for task, trials_for_task in runs.groupby("task"):
-                table = task_table(trials_for_task, benchmark, task)
+            for (task, task_version), trials_for_task in runs.groupby(
+                ["task", "task_version"]
+            ):
+                table = task_table(trials_for_task)
                 table.index.name = None
-                table.columns = [column.lower().replace("(usd)", "(USD)") for column in table.columns]
-                display(Markdown(f"### {task}"))
+                table.columns = [
+                    column.lower().replace("(usd)", "(USD)")
+                    for column in table.columns
+                ]
+                display(Markdown(f"### {task} {task_version}"))
                 display(
                     table.style
                     .set_properties(**{"text-align": "left"})
                     .set_table_styles([
                         {
                             "selector": "th.col_heading, th.row_heading",
-                            "props": [("white-space", "nowrap"), ("max-width", "max-content")],
+                            "props": [
+                                ("white-space", "nowrap"),
+                                ("max-width", "max-content"),
+                            ],
                         }
                     ])
                 )
